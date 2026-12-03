@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 import logging
 import logging.config
+import sys
 import time
 from datetime import datetime, timezone
 
@@ -11,6 +12,7 @@ from nectar.block import Blocks
 from nectar.blockchain import Blockchain
 from nectar.utils import construct_authorperm
 from nectarengine.api import Api
+from sqlalchemy.exc import SQLAlchemyError
 
 from engine.config_storage import ConfigurationDB
 from engine.follow_storage import FollowsDB
@@ -152,6 +154,8 @@ class HiveStreamProcessor:
             try:
                 authorperm = construct_authorperm(ops["author"], ops["permlink"])
                 self.postTrx.delete_posts(authorperm)
+            except SQLAlchemyError:
+                raise
             except Exception:
                 print(f"Could not process {authorperm}")
         elif ops["type"] == "comment":
@@ -204,69 +208,82 @@ class HiveStreamProcessor:
             print("Caught up. Exiting...")
             return  # Exit the run method
 
-        if ENABLE_BULK_BLOCKS:
-            print(
-                f"Starting batch processing from {start_block} to {current_head_block}"
-            )
-            current_batch_start = start_block
-            while current_batch_start <= current_head_block:
-                current_batch_end = min(
-                    current_batch_start + BATCH_SIZE - 1, current_head_block
+        try:
+            if ENABLE_BULK_BLOCKS:
+                print(
+                    f"Starting batch processing from {start_block} to {current_head_block}"
                 )
-                print(f"Processing batch {current_batch_start} - {current_batch_end}")
-                blocks_generator = Blocks(
-                    starting_block_num=current_batch_start,
-                    end_block=current_batch_end,
-                    only_ops=True,
-                    ops=["comment", "custom_json", "delete_comment"],
-                    blockchain_instance=self.hived,
-                )
-                batch_completed = True
-                for block in blocks_generator:
-                    print(f"Processing block {block.block_num}")
-                    for op in block.operations:
-                        op_dict = op["value"]
-                        op_dict["type"] = op["type"].replace("_operation", "")
-                        op_dict["block_num"] = block.block_num
-                        op_dict["timestamp"] = block["timestamp"].replace(
-                            tzinfo=timezone.utc
-                        )  # Ensure timezone-aware
-                        if not self.process_op(op_dict):
-                            batch_completed = False
+                current_batch_start = start_block
+                while current_batch_start <= current_head_block:
+                    current_batch_end = min(
+                        current_batch_start + BATCH_SIZE - 1, current_head_block
+                    )
+                    print(
+                        f"Processing batch {current_batch_start} - {current_batch_end}"
+                    )
+                    blocks_generator = Blocks(
+                        starting_block_num=current_batch_start,
+                        end_block=current_batch_end,
+                        only_ops=True,
+                        ops=["comment", "custom_json", "delete_comment"],
+                        blockchain_instance=self.hived,
+                    )
+                    batch_completed = True
+                    for block in blocks_generator:
+                        print(f"Processing block {block.block_num}")
+                        for op in block.operations:
+                            op_dict = op["value"]
+                            op_dict["type"] = op["type"].replace("_operation", "")
+                            op_dict["block_num"] = block.block_num
+                            op_dict["timestamp"] = block["timestamp"].replace(
+                                tzinfo=timezone.utc
+                            )  # Ensure timezone-aware
+                            if not self.process_op(op_dict):
+                                batch_completed = False
+                                break
+                        if not batch_completed:
                             break
                     if not batch_completed:
-                        break
-                if not batch_completed:
-                    return  # Exit if process_op returned False
-                current_batch_start = current_batch_end + 1
-        else:
-            print(
-                f"Starting stream processing from {start_block} to {current_head_block}"
-            )
-            # Use self.blockchain here
-            for ops in self.blockchain.stream(
-                start=start_block,
-                stop=current_head_block,  # Stream up to the current head block
-                opNames=["comment", "custom_json", "delete_comment"],
-                max_batch_size=None,  # Use default streaming behavior
-                threading=False,
-                thread_num=1,
-            ):
-                ops["timestamp"] = ops["timestamp"].replace(
-                    tzinfo=timezone.utc
-                )  # Ensure timezone-aware
-                if not self.process_op(ops):
-                    break  # Exit loop if process_op returned False
+                        return  # Exit if process_op returned False
+                    current_batch_start = current_batch_end + 1
+            else:
+                print(
+                    f"Starting stream processing from {start_block} to {current_head_block}"
+                )
+                # Use self.blockchain here
+                for ops in self.blockchain.stream(
+                    start=start_block,
+                    stop=current_head_block,  # Stream up to the current head block
+                    opNames=["comment", "custom_json", "delete_comment"],
+                    max_batch_size=None,  # Use default streaming behavior
+                    threading=False,
+                    thread_num=1,
+                ):
+                    ops["timestamp"] = ops["timestamp"].replace(
+                        tzinfo=timezone.utc
+                    )  # Ensure timezone-aware
+                    if not self.process_op(ops):
+                        break  # Exit loop if process_op returned False
 
-        # Final update of last streamed block and timestamp before exiting
-        self.confStorage.upsert(
-            {
-                "last_streamed_block": self.last_streamed_block,
-                "last_streamed_timestamp": self.last_streamed_timestamp,
-            }
-        )
-        self.db.commit()
-        print("Stream processing completed. Exiting.")
+            # Final update of last streamed block and timestamp before exiting
+            self.confStorage.upsert(
+                {
+                    "last_streamed_block": self.last_streamed_block,
+                    "last_streamed_timestamp": self.last_streamed_timestamp,
+                }
+            )
+            self.db.commit()
+            print("Stream processing completed. Exiting.")
+        except SQLAlchemyError as e:
+            logger.error(
+                f"Database error occurred, rolling back and exiting: {e}",
+                exc_info=True,
+            )
+            try:
+                self.db.rollback()
+            except Exception:
+                logger.exception("Failed to rollback database transaction")
+            sys.exit(1)
 
 
 if __name__ == "__main__":

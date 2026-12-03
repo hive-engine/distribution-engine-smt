@@ -7,6 +7,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from nectarengine.tokenobject import Token
+from sqlalchemy.exc import SQLAlchemyError
 
 from engine.utils import _score
 from processors.custom_json_processor import CustomJsonProcessor
@@ -145,6 +146,8 @@ class CommentsContractProcessor(CustomJsonProcessor):
                                         "trx": op["transactionId"],
                                     }
                                 )
+                        except SQLAlchemyError:
+                            raise
                         except Exception:
                             traceback.print_exc()
 
@@ -180,6 +183,8 @@ class CommentsContractProcessor(CustomJsonProcessor):
                                         "trx": op["transactionId"],
                                     }
                                 )
+                        except SQLAlchemyError:
+                            raise
                         except Exception:
                             traceback.print_exc()
 

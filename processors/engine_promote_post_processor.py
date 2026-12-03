@@ -6,6 +6,8 @@ import re
 import traceback
 from decimal import Decimal
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from engine.utils import _score
 from processors.custom_json_processor import (
     CustomJsonProcessor,
@@ -80,6 +82,8 @@ class PromotePostProcessor(CustomJsonProcessor):
                             promotion_success = True
                             promoted = Decimal(post["promoted"])
                             _timestamp = post["created"].timestamp()
+        except SQLAlchemyError:
+            raise
         except Exception:
             traceback.print_exc()
 
